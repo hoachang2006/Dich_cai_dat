@@ -1,0 +1,434 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Create project files
+        run: |
+          set -e
+          mkdir -p "$GITHUB_WORKSPACE/proj"
+          cd "$GITHUB_WORKSPACE/proj"
+          cat > "settings.gradle.kts" <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "ViTranslate"
+          include(":app")
+          EOF
+          cat > "build.gradle.kts" <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          cat > "gradle.properties" <<'EOF'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          EOF
+          mkdir -p "app"
+          cat > "app/build.gradle.kts" <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.vitranslate"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.vitranslate"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("com.google.mlkit:translate:17.0.3")
+          }
+          EOF
+          mkdir -p "app/src/main"
+          cat > "app/src/main/AndroidManifest.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+
+              <application
+                  android:allowBackup="false"
+                  android:label="@string/app_name"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".TranslateService"
+                      android:exported="true"
+                      android:label="@string/app_name"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_config" />
+                  </service>
+              </application>
+          </manifest>
+          EOF
+          mkdir -p "app/src/main/res/xml"
+          cat > "app/src/main/res/xml/accessibility_config.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewScrolled"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagIncludeNotImportantViews"
+              android:canRetrieveWindowContent="true"
+              android:description="@string/accessibility_description"
+              android:notificationTimeout="100" />
+          EOF
+          mkdir -p "app/src/main/res/values"
+          cat > "app/src/main/res/values/strings.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">Dịch Cài đặt</string>
+              <string name="accessibility_description">Đọc chữ tiếng Anh trong ứng dụng Cài đặt và hiện bản dịch tiếng Việt đè lên.</string>
+          </resources>
+          EOF
+          mkdir -p "app/src/main/java/com/example/vitranslate"
+          cat > "app/src/main/java/com/example/vitranslate/Tr.kt" <<'EOF'
+          package com.example.vitranslate
+
+          import com.google.mlkit.nl.translate.TranslateLanguage
+          import com.google.mlkit.nl.translate.Translation
+          import com.google.mlkit.nl.translate.Translator
+          import com.google.mlkit.nl.translate.TranslatorOptions
+          import com.google.mlkit.common.model.DownloadConditions
+
+          object Tr {
+              private val translator: Translator by lazy {
+                  Translation.getClient(
+                      TranslatorOptions.Builder()
+                          .setSourceLanguage(TranslateLanguage.ENGLISH)
+                          .setTargetLanguage(TranslateLanguage.VIETNAMESE)
+                          .build()
+                  )
+              }
+
+              fun download(onResult: (Boolean, String?) -> Unit) {
+                  translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
+                      .addOnSuccessListener { onResult(true, null) }
+                      .addOnFailureListener { e -> onResult(false, e.message) }
+              }
+
+              fun translate(text: String, cb: (String?) -> Unit) {
+                  translator.translate(text)
+                      .addOnSuccessListener { res -> cb(res) }
+                      .addOnFailureListener { cb(null) }
+              }
+          }
+          EOF
+          mkdir -p "app/src/main/java/com/example/vitranslate"
+          cat > "app/src/main/java/com/example/vitranslate/MainActivity.kt" <<'EOF'
+          package com.example.vitranslate
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+
+          class MainActivity : Activity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val pad = (16 * resources.displayMetrics.density).toInt()
+                  val col = LinearLayout(this)
+                  col.orientation = LinearLayout.VERTICAL
+                  col.setPadding(pad, pad * 3, pad, pad)
+
+                  fun label(t: String, size: Float): TextView {
+                      val v = TextView(this)
+                      v.text = t
+                      v.textSize = size
+                      v.setPadding(0, 0, 0, pad)
+                      return v
+                  }
+
+                  col.addView(label("Dịch Cài đặt (Anh sang Việt)", 22f))
+                  col.addView(
+                      label(
+                          "Làm lần lượt 3 bước. Sau đó cứ mở ứng dụng Cài đặt, chữ tiếng Anh sẽ được phủ bản dịch tiếng Việt.",
+                          15f
+                      )
+                  )
+
+                  val status = label("", 14f)
+
+                  val b1 = Button(this)
+                  b1.text = "1. Tải gói dịch (cần mạng, làm một lần)"
+                  b1.setOnClickListener {
+                      status.text = "Đang tải gói dịch..."
+                      Tr.download { ok, msg ->
+                          status.text = if (ok) "Đã tải xong gói dịch." else "Tải thất bại: " + (msg ?: "không rõ lỗi")
+                      }
+                  }
+
+                  val b2 = Button(this)
+                  b2.text = "2. Bật Trợ năng cho ứng dụng này"
+                  b2.setOnClickListener {
+                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                  }
+
+                  val b3 = Button(this)
+                  b3.text = "3. Cho chạy nền không giới hạn pin"
+                  b3.setOnClickListener {
+                      startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                  }
+
+                  col.addView(b1)
+                  col.addView(b2)
+                  col.addView(b3)
+                  col.addView(status)
+                  col.addView(
+                      label(
+                          "Ở bước 2: vào Ứng dụng đã tải xuống (hoặc Dịch vụ đã cài) > Dịch Cài đặt > Bật. Nếu máy báo hạn chế, vào Thông tin ứng dụng > menu 3 chấm > Cho phép cài đặt hạn chế, rồi bật lại.",
+                          13f
+                      )
+                  )
+
+                  val sv = ScrollView(this)
+                  sv.addView(col)
+                  setContentView(sv)
+              }
+          }
+          EOF
+          mkdir -p "app/src/main/java/com/example/vitranslate"
+          cat > "app/src/main/java/com/example/vitranslate/TranslateService.kt" <<'EOF'
+          package com.example.vitranslate
+
+          import android.accessibilityservice.AccessibilityService
+          import android.content.res.Configuration
+          import android.graphics.PixelFormat
+          import android.graphics.Rect
+          import android.os.Build
+          import android.os.Handler
+          import android.os.Looper
+          import android.util.TypedValue
+          import android.view.Gravity
+          import android.view.WindowManager
+          import android.view.accessibility.AccessibilityEvent
+          import android.view.accessibility.AccessibilityNodeInfo
+          import android.widget.FrameLayout
+          import android.widget.TextView
+
+          class TranslateService : AccessibilityService() {
+
+              private val handler = Handler(Looper.getMainLooper())
+              private var overlay: FrameLayout? = null
+              private var gen = 0
+              private var lastSig = 0
+              private val cache = HashMap<String, String>()
+              private val refreshTask = Runnable { refresh() }
+
+              override fun onServiceConnected() {
+                  super.onServiceConnected()
+                  Tr.download { _, _ -> }
+              }
+
+              private fun isTarget(pkg: String?): Boolean {
+                  return pkg != null && pkg.contains("settings", ignoreCase = true)
+              }
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+                  if (event == null) return
+                  val pkg = event.packageName?.toString()
+                  if (!isTarget(pkg)) {
+                      if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != packageName) {
+                          handler.removeCallbacks(refreshTask)
+                          clearOverlay()
+                      }
+                      return
+                  }
+                  if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) clearOverlay()
+                  handler.removeCallbacks(refreshTask)
+                  handler.postDelayed(refreshTask, 350)
+              }
+
+              override fun onInterrupt() {
+                  clearOverlay()
+              }
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  handler.removeCallbacks(refreshTask)
+                  val ov = overlay
+                  if (ov != null) {
+                      try {
+                          (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(ov)
+                      } catch (e: Exception) {
+                      }
+                      overlay = null
+                  }
+              }
+
+              private fun refresh() {
+                  val root = rootInActiveWindow
+                  if (root == null || !isTarget(root.packageName?.toString())) {
+                      clearOverlay()
+                      return
+                  }
+                  val items = ArrayList<Pair<String, Rect>>()
+                  collect(root, items, 0)
+
+                  val sig = items.joinToString("|") { it.first + it.second.flattenToString() }.hashCode()
+                  if (sig == lastSig && (overlay?.childCount ?: 0) > 0) return
+                  lastSig = sig
+
+                  gen++
+                  val g = gen
+                  val ov = ensureOverlay()
+                  ov.removeAllViews()
+                  for ((text, rect) in items) {
+                      val c = cache[text]
+                      if (c != null) {
+                          addLabel(ov, text, c, rect)
+                      } else {
+                          Tr.translate(text) { res ->
+                              if (res != null && g == gen) {
+                                  cache[text] = res
+                                  addLabel(ov, text, res, rect)
+                              }
+                          }
+                      }
+                  }
+              }
+
+              private fun collect(n: AccessibilityNodeInfo?, out: MutableList<Pair<String, Rect>>, depth: Int) {
+                  if (n == null || depth > 40) return
+                  if (!n.isVisibleToUser) return
+                  val t = n.text?.toString()?.trim()
+                  if (!t.isNullOrEmpty() && !n.isEditable && t.length <= 300 && t.any { it.isLetter() }) {
+                      val r = Rect()
+                      n.getBoundsInScreen(r)
+                      if (r.width() > 10 && r.height() > 10) out.add(Pair(t, r))
+                  }
+                  for (i in 0 until n.childCount) {
+                      collect(n.getChild(i), out, depth + 1)
+                  }
+              }
+
+              private fun ensureOverlay(): FrameLayout {
+                  val existing = overlay
+                  if (existing != null) return existing
+                  val fl = FrameLayout(this)
+                  val lp = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.MATCH_PARENT,
+                      WindowManager.LayoutParams.MATCH_PARENT,
+                      WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                          WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  lp.gravity = Gravity.TOP or Gravity.START
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                  }
+                  (getSystemService(WINDOW_SERVICE) as WindowManager).addView(fl, lp)
+                  overlay = fl
+                  return fl
+              }
+
+              private fun clearOverlay() {
+                  gen++
+                  lastSig = 0
+                  overlay?.removeAllViews()
+              }
+
+              private fun sp(v: Float): Float {
+                  return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
+              }
+
+              private fun addLabel(parent: FrameLayout, original: String, text: String, r: Rect) {
+                  if (text.equals(original, ignoreCase = true)) return
+                  val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                      Configuration.UI_MODE_NIGHT_YES
+                  val minPx = sp(9f)
+                  val maxPx = maxOf(minPx + 1f, minOf(r.height() * 0.6f, sp(18f)))
+                  val tv = TextView(this)
+                  tv.text = text
+                  tv.setTextColor(if (dark) 0xFFEDEDED.toInt() else 0xFF111111.toInt())
+                  tv.setBackgroundColor(if (dark) 0xFF1C1C1E.toInt() else 0xFFFFFFFF.toInt())
+                  tv.gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                  tv.setPadding(2, 0, 2, 0)
+                  tv.setAutoSizeTextTypeUniformWithConfiguration(
+                      minPx.toInt(), maxPx.toInt(), 1, TypedValue.COMPLEX_UNIT_PX
+                  )
+                  val lp = FrameLayout.LayoutParams(r.width(), r.height())
+                  lp.leftMargin = r.left
+                  lp.topMargin = r.top
+                  parent.addView(tv, lp)
+              }
+          }
+          EOF
+      - name: Build debug APK
+        working-directory: proj
+        run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Save APK as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ViTranslate-apk
+          path: proj/app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Dich Cai dat build ${{ github.run_number }}
+          files: proj/app/build/outputs/apk/debug/app-debug.apk
